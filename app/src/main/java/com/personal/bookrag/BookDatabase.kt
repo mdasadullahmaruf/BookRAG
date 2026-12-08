@@ -11,15 +11,15 @@ data class BookPassage(
     val content: String
 )
 
-class BookDatabase(context: Context) : SQLiteOpenHelper(context, "personal_books.db", null, 1) {
+class BookDatabase(context: Context) : SQLiteOpenHelper(context, "personal_books_v2.db", null, 1) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""
-            CREATE VIRTUAL TABLE passages USING fts5(
-                book_title,
-                page_number UNINDEXED,
-                content,
-                tokenize='porter unicode61'
+            CREATE TABLE passages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                book_title TEXT,
+                page_number INTEGER,
+                content TEXT
             );
         """.trimIndent())
 
@@ -44,7 +44,6 @@ class BookDatabase(context: Context) : SQLiteOpenHelper(context, "personal_books
         }
         db.insertWithOnConflict("books", null, values, SQLiteDatabase.CONFLICT_IGNORE)
 
-        // Split long pages into ~1200-character overlapping chunks for high retrieval accuracy
         val cleanText = pageText.replace(Regex("\\s+"), " ").trim()
         if (cleanText.length < 30) return
 
@@ -73,42 +72,39 @@ class BookDatabase(context: Context) : SQLiteOpenHelper(context, "personal_books
     }
 
     fun searchPassages(userQuery: String, limit: Int = 6): List<BookPassage> {
-        val results = mutableListOf<BookPassage>()
-        // Extract meaningful keywords (3+ chars) for FTS5 OR matching ranked by BM25
         val keywords = userQuery.lowercase()
             .replace(Regex("[^a-z0-9\\s]"), " ")
             .split(Regex("\\s+"))
             .filter { it.length >= 3 }
             .distinct()
 
-        if (keywords.isEmpty()) return results
+        if (keywords.isEmpty()) return emptyList()
 
-        val ftsQuery = keywords.joinToString(" OR ") { "\"$it\"" }
         val db = readableDatabase
+        val whereClauses = keywords.joinToString(" OR ") { "LOWER(content) LIKE ?" }
+        val whereArgs = keywords.map { "%$it%" }.toTypedArray()
 
+        val candidates = mutableListOf<Pair<Int, BookPassage>>()
         val cursor = db.rawQuery(
-            """
-            SELECT book_title, page_number, content
-            FROM passages
-            WHERE passages MATCH ?
-            ORDER BY bm25(passages)
-            LIMIT ?
-            """.trimIndent(),
-            arrayOf(ftsQuery, limit.toString())
+            "SELECT book_title, page_number, content FROM passages WHERE $whereClauses LIMIT 200",
+            whereArgs
         )
 
         cursor.use {
             while (it.moveToNext()) {
-                results.add(
-                    BookPassage(
-                        bookTitle = it.getString(0),
-                        pageNumber = it.getInt(1),
-                        content = it.getString(2)
-                    )
-                )
+                val title = it.getString(0)
+                val page = it.getInt(1)
+                val text = it.getString(2)
+                val lowerText = text.lowercase()
+                val score = keywords.count { kw -> lowerText.contains(kw) }
+                candidates.add(score to BookPassage(title, page, text))
             }
         }
-        return results
+
+        return candidates
+            .sortedByDescending { it.first }
+            .take(limit)
+            .map { it.second }
     }
 
     fun getIndexedBookCount(): Int {
