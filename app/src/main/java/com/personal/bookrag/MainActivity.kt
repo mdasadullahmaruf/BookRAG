@@ -1,11 +1,15 @@
 package com.personal.bookrag
 
+import android.app.AlertDialog
 import android.content.Context
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.view.LayoutInflater
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -15,23 +19,23 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
 
-    private val activeDocs = mutableListOf<UploadedDoc>()
-    private lateinit var etApiKey: EditText
-    private lateinit var tvStatus: TextView
+    private lateinit var tvSubtitle: TextView
     private lateinit var tvChatOutput: TextView
     private lateinit var etQuestion: EditText
     private lateinit var scrollChat: ScrollView
+
+    private var activeSettingsStatus: TextView? = null
+    private var activeBooksListView: ListView? = null
+    private var storedBooksList = mutableListOf<PermanentBook>()
 
     private val pickBooksLauncher = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri> ->
         if (uris.isNotEmpty()) {
-            uploadSelectedFiles(uris)
+            uploadBooksToPermanentStore(uris)
         }
     }
 
@@ -39,45 +43,25 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        etApiKey = findViewById(R.id.etApiKey)
-        tvStatus = findViewById(R.id.tvStatus)
+        tvSubtitle = findViewById(R.id.tvSubtitle)
         tvChatOutput = findViewById(R.id.tvChatOutput)
         etQuestion = findViewById(R.id.etQuestion)
         scrollChat = findViewById(R.id.scrollChat)
 
-        val prefs = getSharedPreferences("book_rag_prefs", Context.MODE_PRIVATE)
-        etApiKey.setText(prefs.getString("gemini_api_key", ""))
-        loadSavedDocs(prefs)
-        updateStatus("Ready")
+        refreshSubtitle()
 
-        findViewById<Button>(R.id.btnSaveKey).setOnClickListener {
-            val key = etApiKey.text.toString().trim()
-            prefs.edit().putString("gemini_api_key", key).apply()
-            Toast.makeText(this, "API Key Saved", Toast.LENGTH_SHORT).show()
-        }
-
-        findViewById<Button>(R.id.btnAddBooks).setOnClickListener {
-            val apiKey = prefs.getString("gemini_api_key", "") ?: ""
-            if (apiKey.isEmpty()) {
-                Toast.makeText(this, "Save your Google API Key first", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-            pickBooksLauncher.launch(arrayOf("*/*"))
-        }
-
-        findViewById<Button>(R.id.btnClearBooks).setOnClickListener {
-            activeDocs.clear()
-            saveDocs(prefs)
-            updateStatus("Cleared attached files")
-            Toast.makeText(this, "All files cleared", Toast.LENGTH_SHORT).show()
+        findViewById<Button>(R.id.btnOpenSettings).setOnClickListener {
+            openSettingsDialog()
         }
 
         findViewById<Button>(R.id.btnAsk).setOnClickListener {
-            val question = etQuestion.text.toString().trim()
+            val prefs = getSharedPreferences("book_rag_prefs", Context.MODE_PRIVATE)
             val apiKey = prefs.getString("gemini_api_key", "") ?: ""
+            val question = etQuestion.text.toString().trim()
 
             if (apiKey.isEmpty()) {
-                Toast.makeText(this, "Please paste and save your Google API Key first", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Open ⚙ Library to save your API Key first", Toast.LENGTH_SHORT).show()
+                openSettingsDialog()
                 return@setOnClickListener
             }
             if (question.isEmpty()) return@setOnClickListener
@@ -87,48 +71,164 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun uploadSelectedFiles(uris: List<Uri>) {
+    private fun openSettingsDialog() {
+        val prefs = getSharedPreferences("book_rag_prefs", Context.MODE_PRIVATE)
+        val view = LayoutInflater.from(this).inflate(R.layout.dialog_settings, null)
+
+        val etKey = view.findViewById<EditText>(R.id.etSettingsApiKey)
+        val btnSave = view.findViewById<Button>(R.id.btnSettingsSaveKey)
+        val btnUpload = view.findViewById<Button>(R.id.btnSettingsUploadBook)
+        val tvStatus = view.findViewById<TextView>(R.id.tvSettingsUploadStatus)
+        val lvBooks = view.findViewById<ListView>(R.id.lvStoredBooks)
+
+        activeSettingsStatus = tvStatus
+        activeBooksListView = lvBooks
+        etKey.setText(prefs.getString("gemini_api_key", ""))
+
+        btnSave.setOnClickListener {
+            val key = etKey.text.toString().trim()
+            prefs.edit().putString("gemini_api_key", key).apply()
+            Toast.makeText(this, "API Key Saved", Toast.LENGTH_SHORT).show()
+            loadStoredBooksIntoList()
+        }
+
+        btnUpload.setOnClickListener {
+            val key = prefs.getString("gemini_api_key", "") ?: ""
+            if (key.isEmpty()) {
+                Toast.makeText(this, "Save your API Key first", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            pickBooksLauncher.launch(arrayOf("*/*"))
+        }
+
+        lvBooks.setOnItemClickListener { _, _, position, _ ->
+            if (position in storedBooksList.indices) {
+                val book = storedBooksList[position]
+                AlertDialog.Builder(this)
+                    .setTitle("Delete Permanent Book?")
+                    .setMessage("Remove '${book.displayName}' from your permanent storage?")
+                    .setPositiveButton("Delete") { _, _ ->
+                        deleteBook(book)
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }
+
+        AlertDialog.Builder(this)
+            .setView(view)
+            .setPositiveButton("Done") { _, _ ->
+                activeSettingsStatus = null
+                activeBooksListView = null
+                refreshSubtitle()
+            }
+            .show()
+
+        loadStoredBooksIntoList()
+    }
+
+    private fun loadStoredBooksIntoList() {
+        val prefs = getSharedPreferences("book_rag_prefs", Context.MODE_PRIVATE)
+        val apiKey = prefs.getString("gemini_api_key", "") ?: ""
+        if (apiKey.isEmpty()) return
+
+        activeSettingsStatus?.text = "Loading permanent library..."
+        lifecycleScope.launch {
+            try {
+                val books = withContext(Dispatchers.IO) {
+                    val storeName = GeminiClient.getOrCreatePermanentStore(
+                        apiKey,
+                        prefs.getString("permanent_store_name", null)
+                    )
+                    prefs.edit().putString("permanent_store_name", storeName).apply()
+                    GeminiClient.listStoredBooks(apiKey, storeName)
+                }
+                storedBooksList = books.toMutableList()
+                val titles = books.map { "📘 ${it.displayName}  (Tap to delete)" }
+                activeBooksListView?.adapter = ArrayAdapter(
+                    this@MainActivity,
+                    android.R.layout.simple_list_item_1,
+                    titles
+                )
+                activeSettingsStatus?.text = "Permanent Books Stored: ${books.size}"
+                refreshSubtitle()
+            } catch (e: Exception) {
+                activeSettingsStatus?.text = "Error: ${e.message}"
+            }
+        }
+    }
+
+    private fun uploadBooksToPermanentStore(uris: List<Uri>) {
         val prefs = getSharedPreferences("book_rag_prefs", Context.MODE_PRIVATE)
         val apiKey = prefs.getString("gemini_api_key", "") ?: ""
 
         lifecycleScope.launch {
-            updateStatus("Sending ${uris.size} file(s) to Gemini...")
-            var added = 0
+            activeSettingsStatus?.text = "Uploading ${uris.size} file(s) to permanent storage..."
+            var successCount = 0
             for (uri in uris) {
                 val fileName = getFileName(uri)
                 val mimeType = detectMimeType(uri, fileName)
                 try {
-                    val uploaded = withContext(Dispatchers.IO) {
+                    withContext(Dispatchers.IO) {
+                        val storeName = GeminiClient.getOrCreatePermanentStore(
+                            apiKey,
+                            prefs.getString("permanent_store_name", null)
+                        )
+                        prefs.edit().putString("permanent_store_name", storeName).apply()
                         contentResolver.openInputStream(uri)?.use { stream ->
-                            GeminiClient.uploadFileToGemini(apiKey, fileName, mimeType, stream)
-                        } ?: throw Exception("Could not open file")
+                            GeminiClient.uploadToPermanentStore(
+                                apiKey, storeName, fileName, mimeType, stream
+                            )
+                        } ?: throw Exception("Cannot open file")
                     }
-                    activeDocs.add(uploaded)
-                    added++
-                    appendChat("\n[Attached: $fileName]\n")
+                    successCount++
                 } catch (e: Exception) {
-                    appendChat("\n[Error attaching $fileName: ${e.message}]\n")
+                    Toast.makeText(this@MainActivity, "Failed ($fileName): ${e.message}", Toast.LENGTH_LONG).show()
                 }
             }
-            saveDocs(prefs)
-            updateStatus("Attached $added file(s)")
+            activeSettingsStatus?.text = "Uploaded $successCount file(s) permanently."
+            loadStoredBooksIntoList()
+        }
+    }
+
+    private fun deleteBook(book: PermanentBook) {
+        val prefs = getSharedPreferences("book_rag_prefs", Context.MODE_PRIVATE)
+        val apiKey = prefs.getString("gemini_api_key", "") ?: ""
+
+        lifecycleScope.launch {
+            activeSettingsStatus?.text = "Deleting ${book.displayName}..."
+            try {
+                withContext(Dispatchers.IO) {
+                    GeminiClient.deleteStoredBook(apiKey, book.resourceName)
+                }
+                Toast.makeText(this@MainActivity, "Deleted ${book.displayName}", Toast.LENGTH_SHORT).show()
+                loadStoredBooksIntoList()
+            } catch (e: Exception) {
+                activeSettingsStatus?.text = "Delete Error: ${e.message}"
+            }
         }
     }
 
     private fun askQuestion(apiKey: String, question: String) {
+        val prefs = getSharedPreferences("book_rag_prefs", Context.MODE_PRIVATE)
         appendChat("\nYOU: $question\n")
-        updateStatus("Gemini is reading & thinking...")
+        tvSubtitle.text = "Searching permanent library..."
 
         lifecycleScope.launch {
             val answer = withContext(Dispatchers.IO) {
                 try {
-                    GeminiClient.askAboutUploadedDocs(apiKey, question, activeDocs.toList())
+                    val storeName = GeminiClient.getOrCreatePermanentStore(
+                        apiKey,
+                        prefs.getString("permanent_store_name", null)
+                    )
+                    prefs.edit().putString("permanent_store_name", storeName).apply()
+                    GeminiClient.askPermanentLibrary(apiKey, storeName, question)
                 } catch (e: Exception) {
                     "Error: ${e.message}"
                 }
             }
             appendChat("BOOK AI: $answer\n")
-            updateStatus("Ready")
+            refreshSubtitle()
         }
     }
 
@@ -153,36 +253,10 @@ class MainActivity : AppCompatActivity() {
         return name
     }
 
-    private fun saveDocs(prefs: android.content.SharedPreferences) {
-        val arr = JSONArray()
-        for (doc in activeDocs) {
-            arr.put(JSONObject().apply {
-                put("name", doc.displayName)
-                put("uri", doc.fileUri)
-                put("mime", doc.mimeType)
-            })
-        }
-        prefs.edit().putString("saved_docs_json", arr.toString()).apply()
-    }
-
-    private fun loadSavedDocs(prefs: android.content.SharedPreferences) {
-        activeDocs.clear()
-        val raw = prefs.getString("saved_docs_json", "[]") ?: "[]"
-        val arr = JSONArray(raw)
-        for (i in 0 until arr.length()) {
-            val obj = arr.getJSONObject(i)
-            activeDocs.add(
-                UploadedDoc(
-                    displayName = obj.getString("name"),
-                    fileUri = obj.getString("uri"),
-                    mimeType = obj.getString("mime")
-                )
-            )
-        }
-    }
-
-    private fun updateStatus(message: String) {
-        tvStatus.text = "Attached Files: ${activeDocs.size} | $message"
+    private fun refreshSubtitle() {
+        val prefs = getSharedPreferences("book_rag_prefs", Context.MODE_PRIVATE)
+        val hasKey = !prefs.getString("gemini_api_key", "").isNullOrEmpty()
+        tvSubtitle.text = if (hasKey) "Permanent Library Ready" else "Tap ⚙ Library to set API Key"
     }
 
     private fun appendChat(text: String) {
