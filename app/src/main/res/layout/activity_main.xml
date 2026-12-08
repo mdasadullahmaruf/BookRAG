@@ -31,7 +31,7 @@
                 android:id="@+id/tvSubtitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Permanent Library Connected"
+                android:text="Sources Ready"
                 android:textColor="#4CAF50"
                 android:textSize="12sp" />
         </LinearLayout>
@@ -48,7 +48,7 @@
             android:id="@+id/btnOpenSettings"
             android:layout_width="wrap_content"
             android:layout_height="44dp"
-            android:text="⚙ Library"
+            android:text="⚙ Sources"
             android:textSize="12sp" />
     </LinearLayout>
 
@@ -64,7 +64,7 @@
             android:id="@+id/tvChatOutput"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Ask anything about your permanent book library.\n\n• Follow-up questions remember your previous messages.\n• Tap 'New Chat' to clear memory and start a new topic.\n• Tap '⚙ Library' to manage your API key or books."
+            android:text="Ask anything about your synced sources.\n\n• Follow-up questions remember your previous messages.\n• Tap 'New Chat' to clear memory and start a new topic.\n• Tap '⚙ Sources' to manage your API key, auto-sync folder, or sources."
             android:textColor="#E0E0E0"
             android:textSize="15sp"
             android:lineSpacingExtra="5dp" />
