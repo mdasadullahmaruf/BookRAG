@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:padding="18dp"
+    android:background="#1E1E1E">
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Settings &amp; Permanent Library"
+        android:textColor="#FFFFFF"
+        android:textSize="18sp"
+        android:textStyle="bold"
+        android:paddingBottom="12dp" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Google AI Studio API Key"
+        android:textColor="#BBBBBB"
+        android:textSize="13sp"
+        android:paddingBottom="4dp" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:paddingBottom="14dp">
+
+        <EditText
+            android:id="@+id/etSettingsApiKey"
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_weight="1"
+            android:hint="AIza..."
+            android:inputType="textPassword"
+            android:textColor="#FFFFFF"
+            android:textColorHint="#777777"
+            android:background="#2A2A2A"
+            android:paddingHorizontal="10dp" />
+
+        <Button
+            android:id="@+id/btnSettingsSaveKey"
+            android:layout_width="wrap_content"
+            android:layout_height="46dp"
+            android:layout_marginStart="8dp"
+            android:text="Save" />
+    </LinearLayout>
+
+    <Button
+        android:id="@+id/btnSettingsUploadBook"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:text="+ Upload Book to Permanent Storage" />
+
+    <TextView
+        android:id="@+id/tvSettingsUploadStatus"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Stored files stay forever until you delete them."
+        android:textColor="#4CAF50"
+        android:textSize="12sp"
+        android:paddingTop="6dp"
+        android:paddingBottom="12dp" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Permanent Stored Books (Tap a book to delete):"
+        android:textColor="#BBBBBB"
+        android:textSize="13sp"
+        android:paddingBottom="6dp" />
+
+    <ListView
+        android:id="@+id/lvStoredBooks"
+        android:layout_width="match_parent"
+        android:layout_height="220dp"
+        android:background="#151515" />
+
+</LinearLayout>
