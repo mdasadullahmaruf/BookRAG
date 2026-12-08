@@ -37,11 +37,19 @@
         </LinearLayout>
 
         <Button
+            android:id="@+id/btnNewChat"
+            android:layout_width="wrap_content"
+            android:layout_height="44dp"
+            android:layout_marginEnd="6dp"
+            android:text="New Chat"
+            android:textSize="12sp" />
+
+        <Button
             android:id="@+id/btnOpenSettings"
             android:layout_width="wrap_content"
             android:layout_height="44dp"
             android:text="⚙ Library"
-            android:textSize="13sp" />
+            android:textSize="12sp" />
     </LinearLayout>
 
     <ScrollView
@@ -56,7 +64,7 @@
             android:id="@+id/tvChatOutput"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Ask anything about your permanent book library.\n\nTap '⚙ Library' at the top right to manage your API key or add/delete permanent books."
+            android:text="Ask anything about your permanent book library.\n\n• Follow-up questions remember your previous messages.\n• Tap 'New Chat' to clear memory and start a new topic.\n• Tap '⚙ Library' to manage your API key or books."
             android:textColor="#E0E0E0"
             android:textSize="15sp"
             android:lineSpacingExtra="5dp" />
@@ -73,7 +81,7 @@
             android:layout_width="0dp"
             android:layout_height="52dp"
             android:layout_weight="1"
-            android:hint="Ask a question..."
+            android:hint="Ask or follow up..."
             android:textColor="#FFFFFF"
             android:textColorHint="#888888"
             android:background="#1E1E1E"
