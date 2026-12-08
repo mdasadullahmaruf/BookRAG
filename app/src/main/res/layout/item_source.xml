@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
+    android:paddingVertical="12dp"
+    android:paddingHorizontal="12dp"
+    android:background="#1E1E1E">
+
+    <TextView
+        android:id="@+id/tvSourceIndex"
+        android:layout_width="28dp"
+        android:layout_height="wrap_content"
+        android:text="1."
+        android:textColor="#4CAF50"
+        android:textSize="14sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/tvSourceName"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:text="Source Name.pdf"
+        android:textColor="#FFFFFF"
+        android:textSize="15sp"
+        android:maxLines="2"
+        android:ellipsize="end" />
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="🗑"
+        android:textColor="#FF6B6B"
+        android:textSize="16sp"
+        android:paddingStart="8dp" />
+
+</LinearLayout>
