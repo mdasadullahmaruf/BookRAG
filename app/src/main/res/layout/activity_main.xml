@@ -3,73 +3,46 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:padding="14dp"
+    android:padding="16dp"
     android:background="#121212">
 
-    <TextView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Personal Book RAG Assistant"
-        android:textColor="#FFFFFF"
-        android:textSize="20sp"
-        android:textStyle="bold"
-        android:paddingBottom="8dp" />
-
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
-        android:paddingBottom="8dp">
+        android:gravity="center_vertical"
+        android:paddingBottom="12dp">
 
-        <EditText
-            android:id="@+id/etApiKey"
+        <LinearLayout
             android:layout_width="0dp"
-            android:layout_height="48dp"
+            android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:hint="Paste Google AI Studio API Key"
-            android:inputType="textPassword"
-            android:textColor="#FFFFFF"
-            android:textColorHint="#888888"
-            android:background="#1E1E1E"
-            android:paddingHorizontal="12dp" />
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="My Book AI"
+                android:textColor="#FFFFFF"
+                android:textSize="22sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvSubtitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Permanent Library Connected"
+                android:textColor="#4CAF50"
+                android:textSize="12sp" />
+        </LinearLayout>
 
         <Button
-            android:id="@+id/btnSaveKey"
+            android:id="@+id/btnOpenSettings"
             android:layout_width="wrap_content"
-            android:layout_height="48dp"
-            android:layout_marginStart="8dp"
-            android:text="Save" />
+            android:layout_height="44dp"
+            android:text="⚙ Library"
+            android:textSize="13sp" />
     </LinearLayout>
-
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:paddingBottom="8dp">
-
-        <Button
-            android:id="@+id/btnAddBooks"
-            android:layout_width="0dp"
-            android:layout_height="48dp"
-            android:layout_weight="1"
-            android:text="+ Add PDF / TXT Books" />
-
-        <Button
-            android:id="@+id/btnClearBooks"
-            android:layout_width="wrap_content"
-            android:layout_height="48dp"
-            android:layout_marginStart="8dp"
-            android:text="Clear DB" />
-    </LinearLayout>
-
-    <TextView
-        android:id="@+id/tvStatus"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="Indexed Books: 0 | Ready"
-        android:textColor="#4CAF50"
-        android:textSize="13sp"
-        android:paddingBottom="8dp" />
 
     <ScrollView
         android:id="@+id/scrollChat"
@@ -77,34 +50,34 @@
         android:layout_height="0dp"
         android:layout_weight="1"
         android:background="#1A1A1A"
-        android:padding="12dp">
+        android:padding="14dp">
 
         <TextView
             android:id="@+id/tvChatOutput"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="1. Paste your Google AI Studio API key above and tap Save.\n2. Tap '+ Add PDF / TXT Books' to index books from your phone storage.\n3. Ask any question below—answers come strictly from your books."
+            android:text="Ask anything about your permanent book library.\n\nTap '⚙ Library' at the top right to manage your API key or add/delete permanent books."
             android:textColor="#E0E0E0"
             android:textSize="15sp"
-            android:lineSpacingExtra="4dp" />
+            android:lineSpacingExtra="5dp" />
     </ScrollView>
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
-        android:paddingTop="8dp">
+        android:paddingTop="12dp">
 
         <EditText
             android:id="@+id/etQuestion"
             android:layout_width="0dp"
             android:layout_height="52dp"
             android:layout_weight="1"
-            android:hint="Ask a question about your books..."
+            android:hint="Ask a question..."
             android:textColor="#FFFFFF"
             android:textColorHint="#888888"
             android:background="#1E1E1E"
-            android:paddingHorizontal="12dp" />
+            android:paddingHorizontal="14dp" />
 
         <Button
             android:id="@+id/btnAsk"
