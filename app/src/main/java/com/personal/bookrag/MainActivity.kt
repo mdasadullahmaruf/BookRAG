@@ -23,7 +23,7 @@ import java.io.InputStreamReader
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var db: BookDatabase
+    private var db: BookDatabase? = null
     private lateinit var etApiKey: EditText
     private lateinit var tvStatus: TextView
     private lateinit var tvChatOutput: TextView
@@ -42,18 +42,29 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        PDFBoxResourceLoader.init(applicationContext)
-        db = BookDatabase(this)
-
         etApiKey = findViewById(R.id.etApiKey)
         tvStatus = findViewById(R.id.tvStatus)
         tvChatOutput = findViewById(R.id.tvChatOutput)
         etQuestion = findViewById(R.id.etQuestion)
         scrollChat = findViewById(R.id.scrollChat)
 
+        try {
+            db = BookDatabase(this)
+            updateStatus("Ready")
+        } catch (e: Exception) {
+            tvStatus.text = "DB Init Error"
+            appendChat("\n[Database Startup Error: ${e.message}]\n")
+        }
+
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                PDFBoxResourceLoader.init(applicationContext)
+            } catch (_: Exception) {
+            }
+        }
+
         val prefs = getSharedPreferences("book_rag_prefs", Context.MODE_PRIVATE)
         etApiKey.setText(prefs.getString("gemini_api_key", ""))
-        updateStatus("Ready")
 
         findViewById<Button>(R.id.btnSaveKey).setOnClickListener {
             val key = etApiKey.text.toString().trim()
@@ -66,7 +77,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.btnClearBooks).setOnClickListener {
-            db.clearAll()
+            db?.clearAll()
             updateStatus("Database cleared")
             Toast.makeText(this, "All indexed books removed", Toast.LENGTH_SHORT).show()
         }
@@ -87,6 +98,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun indexSelectedBooks(uris: List<Uri>) {
+        val database = db ?: return
         lifecycleScope.launch {
             updateStatus("Indexing ${uris.size} file(s)...")
             val indexedCount = withContext(Dispatchers.IO) {
@@ -102,7 +114,7 @@ class MainActivity : AppCompatActivity() {
                                         stripper.startPage = page
                                         stripper.endPage = page
                                         val text = stripper.getText(document)
-                                        db.insertBookPageChunks(fileName, page, text)
+                                        database.insertBookPageChunks(fileName, page, text)
                                     }
                                 }
                             }
@@ -110,7 +122,7 @@ class MainActivity : AppCompatActivity() {
                         } else {
                             contentResolver.openInputStream(uri)?.use { inputStream ->
                                 val text = BufferedReader(InputStreamReader(inputStream)).readText()
-                                db.insertBookPageChunks(fileName, 1, text)
+                                database.insertBookPageChunks(fileName, 1, text)
                             }
                             count++
                         }
@@ -128,13 +140,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun askQuestion(apiKey: String, question: String) {
+        val database = db ?: return
         appendChat("\nYOU: $question\n")
         updateStatus("Searching books & asking Gemini...")
 
         lifecycleScope.launch {
             val answer = withContext(Dispatchers.IO) {
                 try {
-                    val matchingPassages = db.searchPassages(question, limit = 6)
+                    val matchingPassages = database.searchPassages(question, limit = 6)
                     GeminiClient.askGroundedQuestion(apiKey, question, matchingPassages)
                 } catch (e: Exception) {
                     "Error: ${e.message}"
@@ -157,7 +170,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateStatus(message: String) {
-        tvStatus.text = "Indexed Books: ${db.getIndexedBookCount()} | $message"
+        val count = db?.getIndexedBookCount() ?: 0
+        tvStatus.text = "Indexed Books: $count | $message"
     }
 
     private fun appendChat(text: String) {
