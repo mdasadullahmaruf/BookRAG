@@ -3,11 +3,16 @@ package com.personal.bookrag
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.database.ContentObserver
 import android.net.Uri
 import android.os.Bundle
-import android.provider.OpenableColumns
+import android.os.Handler
+import android.os.Looper
+import android.provider.DocumentsContract
 import android.view.LayoutInflater
-import android.widget.ArrayAdapter
+import android.view.View
+import android.view.ViewGroup
+import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ListView
@@ -19,6 +24,8 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -30,19 +37,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var scrollChat: ScrollView
 
     private val conversationHistory = mutableListOf<ChatTurn>()
+    private var activeSourceCountHeader: TextView? = null
     private var activeSettingsStatus: TextView? = null
     private var activeFolderStatus: TextView? = null
-    private var activeBooksListView: ListView? = null
-    private var storedBooksList = mutableListOf<PermanentBook>()
-    private var isSyncing = false
+    private var activeSourcesListView: ListView? = null
+    private var storedSourcesList = mutableListOf<PermanentBook>()
 
-    private val pickBooksLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris: List<Uri> ->
-        if (uris.isNotEmpty()) {
-            uploadBooksToPermanentStore(uris)
-        }
-    }
+    private var isSyncing = false
+    private var folderObserver: ContentObserver? = null
+    private var debounceSyncJob: Job? = null
 
     private val linkFolderLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
@@ -55,8 +58,8 @@ class MainActivity : AppCompatActivity() {
             }
             val prefs = getSharedPreferences("book_rag_prefs", Context.MODE_PRIVATE)
             prefs.edit().putString("linked_folder_uri", treeUri.toString()).apply()
-            activeFolderStatus?.text = "Linked Folder Active! Auto-syncing new files..."
-            Toast.makeText(this, "Folder linked! Syncing files now...", Toast.LENGTH_SHORT).show()
+            activeFolderStatus?.text = "Auto-Sync Folder Linked! Watching for new files..."
+            registerFolderWatcher()
             syncLinkedFolderAutomatically()
         }
     }
@@ -71,15 +74,16 @@ class MainActivity : AppCompatActivity() {
         scrollChat = findViewById(R.id.scrollChat)
 
         refreshSubtitle()
+        registerFolderWatcher()
 
         findViewById<Button>(R.id.btnNewChat).setOnClickListener {
             conversationHistory.clear()
-            tvChatOutput.text = "Started a new conversation. Ask anything about your permanent book library.\n"
+            tvChatOutput.text = "Started a new conversation. Ask anything about your sources.\n"
             Toast.makeText(this, "Conversation memory cleared", Toast.LENGTH_SHORT).show()
         }
 
         findViewById<Button>(R.id.btnOpenSettings).setOnClickListener {
-            openSettingsDialog()
+            openSourcesDialog()
         }
 
         findViewById<Button>(R.id.btnAsk).setOnClickListener {
@@ -88,8 +92,8 @@ class MainActivity : AppCompatActivity() {
             val question = etQuestion.text.toString().trim()
 
             if (apiKey.isEmpty()) {
-                Toast.makeText(this, "Open ⚙ Library to save your API Key first", Toast.LENGTH_SHORT).show()
-                openSettingsDialog()
+                Toast.makeText(this, "Open ⚙ Sources to save your API Key first", Toast.LENGTH_SHORT).show()
+                openSourcesDialog()
                 return@setOnClickListener
             }
             if (question.isEmpty()) return@setOnClickListener
@@ -101,8 +105,48 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Automatically detect and upload any new files pasted into your linked phone folder
+        registerFolderWatcher()
         syncLinkedFolderAutomatically()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        folderObserver?.let { contentResolver.unregisterContentObserver(it) }
+    }
+
+    private fun registerFolderWatcher() {
+        val prefs = getSharedPreferences("book_rag_prefs", Context.MODE_PRIVATE)
+        val folderUriStr = prefs.getString("linked_folder_uri", null) ?: return
+        val treeUri = Uri.parse(folderUriStr)
+
+        folderObserver?.let { contentResolver.unregisterContentObserver(it) }
+
+        val childrenUri = try {
+            DocumentsContract.buildChildDocumentsUriUsingTree(
+                treeUri,
+                DocumentsContract.getTreeDocumentId(treeUri)
+            )
+        } catch (_: Exception) {
+            treeUri
+        }
+
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                super.onChange(selfChange)
+                // Wait 1.5 seconds after file paste completes so large PDFs finish copying
+                debounceSyncJob?.cancel()
+                debounceSyncJob = lifecycleScope.launch {
+                    delay(1500)
+                    syncLinkedFolderAutomatically()
+                }
+            }
+        }
+
+        try {
+            contentResolver.registerContentObserver(childrenUri, true, observer)
+            folderObserver = observer
+        } catch (_: Exception) {
+        }
     }
 
     private fun syncLinkedFolderAutomatically() {
@@ -127,7 +171,7 @@ class MainActivity : AppCompatActivity() {
 
                 val newFiles = allFiles.filter { doc ->
                     val uniqueKey = "${doc.name}_${doc.length()}"
-                    !syncedSet.contains(uniqueKey)
+                    doc.length() > 0 && !syncedSet.contains(uniqueKey)
                 }
 
                 if (newFiles.isEmpty()) {
@@ -135,8 +179,8 @@ class MainActivity : AppCompatActivity() {
                     return@launch
                 }
 
-                tvSubtitle.text = "Auto-syncing ${newFiles.size} new book(s) from folder..."
-                activeSettingsStatus?.text = "Auto-syncing ${newFiles.size} new book(s)..."
+                tvSubtitle.text = "Syncing ${newFiles.size} new source(s)..."
+                activeSettingsStatus?.text = "Syncing ${newFiles.size} new source(s)..."
 
                 var uploadedCount = 0
                 val storeName = withContext(Dispatchers.IO) {
@@ -149,7 +193,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 for (doc in newFiles) {
-                    val fileName = doc.name ?: "Book.pdf"
+                    val fileName = doc.name ?: "Source.pdf"
                     val mimeType = detectMimeType(doc.uri, fileName)
                     val uniqueKey = "${fileName}_${doc.length()}"
                     try {
@@ -163,19 +207,19 @@ class MainActivity : AppCompatActivity() {
                         syncedSet.add(uniqueKey)
                         prefs.edit().putStringSet("synced_file_keys", syncedSet).apply()
                         uploadedCount++
-                        tvSubtitle.text = "Auto-synced $uploadedCount/${newFiles.size}: $fileName"
+                        tvSubtitle.text = "Synced $uploadedCount/${newFiles.size}: $fileName"
                     } catch (e: Exception) {
-                        appendChat("\n[Auto-Sync Error ($fileName): ${e.message}]\n")
+                        activeSettingsStatus?.text = "Sync failed ($fileName) - will retry automatically"
                     }
                 }
 
                 if (uploadedCount > 0) {
                     Toast.makeText(
                         this@MainActivity,
-                        "Auto-added $uploadedCount new book(s) to permanent library!",
-                        Toast.LENGTH_LONG
+                        "Auto-synced $uploadedCount new source(s)!",
+                        Toast.LENGTH_SHORT
                     ).show()
-                    loadStoredBooksIntoList()
+                    loadStoredSourcesIntoList()
                 }
             } finally {
                 isSyncing = false
@@ -199,7 +243,7 @@ class MainActivity : AppCompatActivity() {
         return result
     }
 
-    private fun openSettingsDialog() {
+    private fun openSourcesDialog() {
         val prefs = getSharedPreferences("book_rag_prefs", Context.MODE_PRIVATE)
         val view = LayoutInflater.from(this).inflate(R.layout.dialog_settings, null)
 
@@ -207,25 +251,27 @@ class MainActivity : AppCompatActivity() {
         val btnSave = view.findViewById<Button>(R.id.btnSettingsSaveKey)
         val btnLinkFolder = view.findViewById<Button>(R.id.btnLinkSyncFolder)
         val tvFolder = view.findViewById<TextView>(R.id.tvLinkedFolderStatus)
-        val btnUpload = view.findViewById<Button>(R.id.btnSettingsUploadBook)
+        val tvCountHeader = view.findViewById<TextView>(R.id.tvSourceCountHeader)
+        val btnSyncNow = view.findViewById<Button>(R.id.btnSyncNow)
         val tvStatus = view.findViewById<TextView>(R.id.tvSettingsUploadStatus)
-        val lvBooks = view.findViewById<ListView>(R.id.lvStoredBooks)
+        val lvSources = view.findViewById<ListView>(R.id.lvStoredBooks)
 
+        activeSourceCountHeader = tvCountHeader
         activeSettingsStatus = tvStatus
         activeFolderStatus = tvFolder
-        activeBooksListView = lvBooks
+        activeSourcesListView = lvSources
         etKey.setText(prefs.getString("gemini_api_key", ""))
 
         val existingFolder = prefs.getString("linked_folder_uri", null)
         if (!existingFolder.isNullOrEmpty()) {
-            tvFolder.text = "Folder Linked! Any file you paste there auto-syncs."
+            tvFolder.text = "Auto-Sync Active: Paste files in your linked folder anytime."
         }
 
         btnSave.setOnClickListener {
             val key = etKey.text.toString().trim()
             prefs.edit().putString("gemini_api_key", key).apply()
             Toast.makeText(this, "API Key Saved", Toast.LENGTH_SHORT).show()
-            loadStoredBooksIntoList()
+            loadStoredSourcesIntoList()
             syncLinkedFolderAutomatically()
         }
 
@@ -238,23 +284,19 @@ class MainActivity : AppCompatActivity() {
             linkFolderLauncher.launch(null)
         }
 
-        btnUpload.setOnClickListener {
-            val key = prefs.getString("gemini_api_key", "") ?: ""
-            if (key.isEmpty()) {
-                Toast.makeText(this, "Save your API Key first", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-            pickBooksLauncher.launch(arrayOf("*/*"))
+        btnSyncNow.setOnClickListener {
+            syncLinkedFolderAutomatically()
+            loadStoredSourcesIntoList()
         }
 
-        lvBooks.setOnItemClickListener { _, _, position, _ ->
-            if (position in storedBooksList.indices) {
-                val book = storedBooksList[position]
+        lvSources.setOnItemClickListener { _, _, position, _ ->
+            if (position in storedSourcesList.indices) {
+                val source = storedSourcesList[position]
                 AlertDialog.Builder(this)
-                    .setTitle("Delete Permanent Book?")
-                    .setMessage("Remove '${book.displayName}' from your permanent storage?")
+                    .setTitle("Delete Source?")
+                    .setMessage("Remove '${source.displayName}' from your sources?")
                     .setPositiveButton("Delete") { _, _ ->
-                        deleteBook(book)
+                        deleteSource(source)
                     }
                     .setNegativeButton("Cancel", null)
                     .show()
@@ -264,25 +306,26 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setView(view)
             .setPositiveButton("Done") { _, _ ->
+                activeSourceCountHeader = null
                 activeSettingsStatus = null
                 activeFolderStatus = null
-                activeBooksListView = null
+                activeSourcesListView = null
                 refreshSubtitle()
             }
             .show()
 
-        loadStoredBooksIntoList()
+        loadStoredSourcesIntoList()
     }
 
-    private fun loadStoredBooksIntoList() {
+    private fun loadStoredSourcesIntoList() {
         val prefs = getSharedPreferences("book_rag_prefs", Context.MODE_PRIVATE)
         val apiKey = prefs.getString("gemini_api_key", "") ?: ""
         if (apiKey.isEmpty()) return
 
-        activeSettingsStatus?.text = "Loading permanent library..."
+        activeSettingsStatus?.text = "Loading sources..."
         lifecycleScope.launch {
             try {
-                val books = withContext(Dispatchers.IO) {
+                val sources = withContext(Dispatchers.IO) {
                     val storeName = GeminiClient.getOrCreatePermanentStore(
                         apiKey,
                         prefs.getString("permanent_store_name", null)
@@ -290,66 +333,55 @@ class MainActivity : AppCompatActivity() {
                     prefs.edit().putString("permanent_store_name", storeName).apply()
                     GeminiClient.listStoredBooks(apiKey, storeName)
                 }
-                storedBooksList = books.toMutableList()
-                val titles = books.map { "📘 ${it.displayName}  (Tap to delete)" }
-                activeBooksListView?.adapter = ArrayAdapter(
-                    this@MainActivity,
-                    android.R.layout.simple_list_item_1,
-                    titles
-                )
-                activeSettingsStatus?.text = "Permanent Books Stored: ${books.size}"
+                storedSourcesList = sources.toMutableList()
+                activeSourceCountHeader?.text = "Total Sources: ${sources.size}"
+                activeSettingsStatus?.text = if (sources.isEmpty()) {
+                    "No sources synced yet. Paste files into your linked folder."
+                } else {
+                    "Tap any source below to delete it."
+                }
+                activeSourcesListView?.adapter = SourceListAdapter(sources)
                 refreshSubtitle()
             } catch (e: Exception) {
-                activeSettingsStatus?.text = "Error: ${e.message}"
+                activeSettingsStatus?.text = "Error loading sources: ${e.message}"
             }
         }
     }
 
-    private fun uploadBooksToPermanentStore(uris: List<Uri>) {
-        val prefs = getSharedPreferences("book_rag_prefs", Context.MODE_PRIVATE)
-        val apiKey = prefs.getString("gemini_api_key", "") ?: ""
+    private inner class SourceListAdapter(private val items: List<PermanentBook>) : BaseAdapter() {
+        override fun getCount(): Int = items.size
+        override fun getItem(position: Int): Any = items[position]
+        override fun getItemId(position: Int): Long = position.toLong()
 
-        lifecycleScope.launch {
-            activeSettingsStatus?.text = "Uploading ${uris.size} file(s) to permanent storage..."
-            var successCount = 0
-            for (uri in uris) {
-                val fileName = getFileName(uri)
-                val mimeType = detectMimeType(uri, fileName)
-                try {
-                    withContext(Dispatchers.IO) {
-                        val storeName = GeminiClient.getOrCreatePermanentStore(
-                            apiKey,
-                            prefs.getString("permanent_store_name", null)
-                        )
-                        prefs.edit().putString("permanent_store_name", storeName).apply()
-                        contentResolver.openInputStream(uri)?.use { stream ->
-                            GeminiClient.uploadToPermanentStore(
-                                apiKey, storeName, fileName, mimeType, stream
-                            )
-                        } ?: throw Exception("Cannot open file")
-                    }
-                    successCount++
-                } catch (e: Exception) {
-                    Toast.makeText(this@MainActivity, "Failed ($fileName): ${e.message}", Toast.LENGTH_LONG).show()
-                }
-            }
-            activeSettingsStatus?.text = "Uploaded $successCount file(s) permanently."
-            loadStoredBooksIntoList()
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+            val row = convertView ?: LayoutInflater.from(this@MainActivity)
+                .inflate(R.layout.item_source, parent, false)
+            val tvIndex = row.findViewById<TextView>(R.id.tvSourceIndex)
+            val tvName = row.findViewById<TextView>(R.id.tvSourceName)
+
+            tvIndex.text = "${position + 1}."
+            tvName.text = items[position].displayName
+            return row
         }
     }
 
-    private fun deleteBook(book: PermanentBook) {
+    private fun deleteSource(source: PermanentBook) {
         val prefs = getSharedPreferences("book_rag_prefs", Context.MODE_PRIVATE)
         val apiKey = prefs.getString("gemini_api_key", "") ?: ""
 
         lifecycleScope.launch {
-            activeSettingsStatus?.text = "Deleting ${book.displayName}..."
+            activeSettingsStatus?.text = "Deleting ${source.displayName}..."
             try {
                 withContext(Dispatchers.IO) {
-                    GeminiClient.deleteStoredBook(apiKey, book.resourceName)
+                    GeminiClient.deleteStoredBook(apiKey, source.resourceName)
                 }
-                Toast.makeText(this@MainActivity, "Deleted ${book.displayName}", Toast.LENGTH_SHORT).show()
-                loadStoredBooksIntoList()
+                // Also remove from synced_file_keys so it can be re-synced later if needed
+                val syncedSet = prefs.getStringSet("synced_file_keys", emptySet())?.toMutableSet() ?: mutableSetOf()
+                syncedSet.removeAll { it.startsWith("${source.displayName}_") }
+                prefs.edit().putStringSet("synced_file_keys", syncedSet).apply()
+
+                Toast.makeText(this@MainActivity, "Deleted ${source.displayName}", Toast.LENGTH_SHORT).show()
+                loadStoredSourcesIntoList()
             } catch (e: Exception) {
                 activeSettingsStatus?.text = "Delete Error: ${e.message}"
             }
@@ -359,7 +391,7 @@ class MainActivity : AppCompatActivity() {
     private fun askQuestion(apiKey: String, question: String) {
         val prefs = getSharedPreferences("book_rag_prefs", Context.MODE_PRIVATE)
         appendChat("\nYOU: $question\n")
-        tvSubtitle.text = "Searching permanent library..."
+        tvSubtitle.text = "Searching sources..."
 
         conversationHistory.add(ChatTurn(role = "user", text = question))
 
@@ -396,21 +428,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun getFileName(uri: Uri): String {
-        var name = "Document"
-        contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-            val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (cursor.moveToFirst() && nameIndex >= 0) {
-                name = cursor.getString(nameIndex)
-            }
-        }
-        return name
-    }
-
     private fun refreshSubtitle() {
         val prefs = getSharedPreferences("book_rag_prefs", Context.MODE_PRIVATE)
         val hasKey = !prefs.getString("gemini_api_key", "").isNullOrEmpty()
-        tvSubtitle.text = if (hasKey) "Permanent Library Ready" else "Tap ⚙ Library to set API Key"
+        tvSubtitle.text = if (hasKey) "Sources Ready" else "Tap ⚙ Sources to set API Key"
     }
 
     private fun appendChat(text: String) {
