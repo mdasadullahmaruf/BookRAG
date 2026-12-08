@@ -27,6 +27,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etQuestion: EditText
     private lateinit var scrollChat: ScrollView
 
+    private val conversationHistory = mutableListOf<ChatTurn>()
     private var activeSettingsStatus: TextView? = null
     private var activeBooksListView: ListView? = null
     private var storedBooksList = mutableListOf<PermanentBook>()
@@ -49,6 +50,12 @@ class MainActivity : AppCompatActivity() {
         scrollChat = findViewById(R.id.scrollChat)
 
         refreshSubtitle()
+
+        findViewById<Button>(R.id.btnNewChat).setOnClickListener {
+            conversationHistory.clear()
+            tvChatOutput.text = "Started a new conversation. Ask anything about your permanent book library.\n"
+            Toast.makeText(this, "Conversation memory cleared", Toast.LENGTH_SHORT).show()
+        }
 
         findViewById<Button>(R.id.btnOpenSettings).setOnClickListener {
             openSettingsDialog()
@@ -214,6 +221,8 @@ class MainActivity : AppCompatActivity() {
         appendChat("\nYOU: $question\n")
         tvSubtitle.text = "Searching permanent library..."
 
+        conversationHistory.add(ChatTurn(role = "user", text = question))
+
         lifecycleScope.launch {
             val answer = withContext(Dispatchers.IO) {
                 try {
@@ -222,12 +231,17 @@ class MainActivity : AppCompatActivity() {
                         prefs.getString("permanent_store_name", null)
                     )
                     prefs.edit().putString("permanent_store_name", storeName).apply()
-                    GeminiClient.askPermanentLibrary(apiKey, storeName, question)
+                    GeminiClient.askPermanentLibrary(apiKey, storeName, conversationHistory.toList())
                 } catch (e: Exception) {
                     "Error: ${e.message}"
                 }
             }
-            appendChat("BOOK AI: $answer\n")
+
+            if (!answer.startsWith("API Error") && !answer.startsWith("Error:")) {
+                conversationHistory.add(ChatTurn(role = "model", text = answer))
+            }
+
+            appendChat("\nBOOK AI:\n$answer\n----------------------------------------\n")
             refreshSubtitle()
         }
     }
