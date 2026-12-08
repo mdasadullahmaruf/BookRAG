@@ -14,6 +14,11 @@ data class PermanentBook(
     val displayName: String
 )
 
+data class ChatTurn(
+    val role: String, // "user" or "model"
+    val text: String
+)
+
 object GeminiClient {
 
     fun getOrCreatePermanentStore(apiKey: String, cachedStoreName: String?): String {
@@ -160,16 +165,40 @@ object GeminiClient {
     fun askPermanentLibrary(
         apiKey: String,
         storeName: String,
-        question: String
+        conversationHistory: List<ChatTurn>
     ): String {
         val systemInstruction = """
-            You are a dedicated personal library assistant.
-            RULES:
-            1. Answer the user's question by searching and understanding the permanent File Search library.
-            2. Ground your answer strictly in the stored books/files. Do NOT use outside internet knowledge.
-            3. Cite the book title or section where you found the information.
-            4. If the information does not exist anywhere in the stored library, reply: "This information was not found in your library."
+            You are a thorough, scholarly personal library assistant.
+            STRICT RULES:
+            1. Answer ONLY using facts from the stored File Search library. Never use outside internet knowledge.
+            2. Remember the full conversation history so the user can ask follow-up questions naturally without repeating context.
+            3. Always structure EVERY answer into these exact 3 sections:
+
+            ### 1. Overall Answer
+            Give a clear, complete explanation answering the user's question based strictly on the retrieved book passages.
+
+            ### 2. Exact Text From Source (As-Is)
+            Copy the exact verbatim passage(s) from the source book word-for-word (in its original language and translation if present) without altering or summarizing the text.
+
+            ### 3. Exact Reference Details
+            List every identifying reference found in the text or metadata:
+            - Book Title:
+            - Chapter / Kitab / Section Name & Number:
+            - Hadith / Serial / Entry / Verse Number (if applicable):
+            - Page Number(s):
+
+            4. If the topic does not exist in the stored library, reply: "This information was not found in your library."
         """.trimIndent()
+
+        val contentsArray = JSONArray()
+        // Keep last 12 turns (6 Q&A pairs) for strong memory without exceeding limits
+        val recentHistory = conversationHistory.takeLast(12)
+        for (turn in recentHistory) {
+            contentsArray.put(JSONObject().apply {
+                put("role", turn.role)
+                put("parts", JSONArray().put(JSONObject().put("text", turn.text)))
+            })
+        }
 
         val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=$apiKey")
         val conn = (url.openConnection() as HttpURLConnection).apply {
@@ -184,16 +213,14 @@ object GeminiClient {
             put("system_instruction", JSONObject().apply {
                 put("parts", JSONArray().put(JSONObject().put("text", systemInstruction)))
             })
-            put("contents", JSONArray().put(JSONObject().apply {
-                put("parts", JSONArray().put(JSONObject().put("text", question)))
-            }))
+            put("contents", contentsArray)
             put("tools", JSONArray().put(JSONObject().apply {
                 put("file_search", JSONObject().apply {
                     put("file_search_store_names", JSONArray().put(storeName))
                 })
             }))
             put("generationConfig", JSONObject().apply {
-                put("temperature", 0.2)
+                put("temperature", 0.1)
             })
         }
 
@@ -208,11 +235,38 @@ object GeminiClient {
         if (code !in 200..299) return "API Error ($code): $responseText"
 
         val json = JSONObject(responseText)
-        return json.getJSONArray("candidates")
-            .getJSONObject(0)
+        val candidate = json.getJSONArray("candidates").getJSONObject(0)
+        val modelAnswer = candidate
             .getJSONObject("content")
             .getJSONArray("parts")
             .getJSONObject(0)
             .getString("text")
+
+        // Extract exact PDF page numbers from Gemini's groundingMetadata
+        val detectedPages = mutableSetOf<Int>()
+        if (candidate.has("groundingMetadata")) {
+            val gm = candidate.getJSONObject("groundingMetadata")
+            if (gm.has("groundingChunks")) {
+                val chunks = gm.getJSONArray("groundingChunks")
+                for (i in 0 until chunks.length()) {
+                    val chunk = chunks.getJSONObject(i)
+                    if (chunk.has("pageNumber")) {
+                        val p = chunk.optInt("pageNumber", -1)
+                        if (p > 0) detectedPages.add(p)
+                    }
+                    if (chunk.has("retrievedContext")) {
+                        val rc = chunk.getJSONObject("retrievedContext")
+                        val p = rc.optInt("pageNumber", -1)
+                        if (p > 0) detectedPages.add(p)
+                    }
+                }
+            }
+        }
+
+        return if (detectedPages.isNotEmpty()) {
+            "$modelAnswer\n\n[PDF Page Index Detected: ${detectedPages.sorted().joinToString(", ")}]"
+        } else {
+            modelAnswer
+        }
     }
 }
