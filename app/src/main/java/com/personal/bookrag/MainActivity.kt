@@ -12,18 +12,15 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
-import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
-import com.tom_roush.pdfbox.pdmodel.PDDocument
-import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import org.json.JSONArray
+import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
 
-    private var db: BookDatabase? = null
+    private val activeDocs = mutableListOf<UploadedDoc>()
     private lateinit var etApiKey: EditText
     private lateinit var tvStatus: TextView
     private lateinit var tvChatOutput: TextView
@@ -34,7 +31,7 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri> ->
         if (uris.isNotEmpty()) {
-            indexSelectedBooks(uris)
+            uploadSelectedFiles(uris)
         }
     }
 
@@ -48,23 +45,10 @@ class MainActivity : AppCompatActivity() {
         etQuestion = findViewById(R.id.etQuestion)
         scrollChat = findViewById(R.id.scrollChat)
 
-        try {
-            db = BookDatabase(this)
-            updateStatus("Ready")
-        } catch (e: Exception) {
-            tvStatus.text = "DB Init Error"
-            appendChat("\n[Database Startup Error: ${e.message}]\n")
-        }
-
-        lifecycleScope.launch(Dispatchers.IO) {
-            try {
-                PDFBoxResourceLoader.init(applicationContext)
-            } catch (_: Exception) {
-            }
-        }
-
         val prefs = getSharedPreferences("book_rag_prefs", Context.MODE_PRIVATE)
         etApiKey.setText(prefs.getString("gemini_api_key", ""))
+        loadSavedDocs(prefs)
+        updateStatus("Ready")
 
         findViewById<Button>(R.id.btnSaveKey).setOnClickListener {
             val key = etApiKey.text.toString().trim()
@@ -73,13 +57,19 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.btnAddBooks).setOnClickListener {
-            pickBooksLauncher.launch(arrayOf("application/pdf", "text/plain"))
+            val apiKey = prefs.getString("gemini_api_key", "") ?: ""
+            if (apiKey.isEmpty()) {
+                Toast.makeText(this, "Save your Google API Key first", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            pickBooksLauncher.launch(arrayOf("*/*"))
         }
 
         findViewById<Button>(R.id.btnClearBooks).setOnClickListener {
-            db?.clearAll()
-            updateStatus("Database cleared")
-            Toast.makeText(this, "All indexed books removed", Toast.LENGTH_SHORT).show()
+            activeDocs.clear()
+            saveDocs(prefs)
+            updateStatus("Cleared attached files")
+            Toast.makeText(this, "All files cleared", Toast.LENGTH_SHORT).show()
         }
 
         findViewById<Button>(R.id.btnAsk).setOnClickListener {
@@ -97,58 +87,42 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun indexSelectedBooks(uris: List<Uri>) {
-        val database = db ?: return
+    private fun uploadSelectedFiles(uris: List<Uri>) {
+        val prefs = getSharedPreferences("book_rag_prefs", Context.MODE_PRIVATE)
+        val apiKey = prefs.getString("gemini_api_key", "") ?: ""
+
         lifecycleScope.launch {
-            updateStatus("Indexing ${uris.size} file(s)...")
-            val indexedCount = withContext(Dispatchers.IO) {
-                var count = 0
-                for (uri in uris) {
-                    val fileName = getFileName(uri)
-                    try {
-                        if (fileName.lowercase().endsWith(".pdf")) {
-                            contentResolver.openInputStream(uri)?.use { inputStream ->
-                                PDDocument.load(inputStream).use { document ->
-                                    val stripper = PDFTextStripper()
-                                    for (page in 1..document.numberOfPages) {
-                                        stripper.startPage = page
-                                        stripper.endPage = page
-                                        val text = stripper.getText(document)
-                                        database.insertBookPageChunks(fileName, page, text)
-                                    }
-                                }
-                            }
-                            count++
-                        } else {
-                            contentResolver.openInputStream(uri)?.use { inputStream ->
-                                val text = BufferedReader(InputStreamReader(inputStream)).readText()
-                                database.insertBookPageChunks(fileName, 1, text)
-                            }
-                            count++
-                        }
-                    } catch (e: Exception) {
-                        withContext(Dispatchers.Main) {
-                            appendChat("\n[Error reading $fileName: ${e.message}]\n")
-                        }
+            updateStatus("Sending ${uris.size} file(s) to Gemini...")
+            var added = 0
+            for (uri in uris) {
+                val fileName = getFileName(uri)
+                val mimeType = detectMimeType(uri, fileName)
+                try {
+                    val uploaded = withContext(Dispatchers.IO) {
+                        contentResolver.openInputStream(uri)?.use { stream ->
+                            GeminiClient.uploadFileToGemini(apiKey, fileName, mimeType, stream)
+                        } ?: throw Exception("Could not open file")
                     }
+                    activeDocs.add(uploaded)
+                    added++
+                    appendChat("\n[Attached: $fileName]\n")
+                } catch (e: Exception) {
+                    appendChat("\n[Error attaching $fileName: ${e.message}]\n")
                 }
-                count
             }
-            updateStatus("Added $indexedCount book(s)")
-            appendChat("\n[Indexed $indexedCount book(s) into local database]\n")
+            saveDocs(prefs)
+            updateStatus("Attached $added file(s)")
         }
     }
 
     private fun askQuestion(apiKey: String, question: String) {
-        val database = db ?: return
         appendChat("\nYOU: $question\n")
-        updateStatus("Searching books & asking Gemini...")
+        updateStatus("Gemini is reading & thinking...")
 
         lifecycleScope.launch {
             val answer = withContext(Dispatchers.IO) {
                 try {
-                    val matchingPassages = database.searchPassages(question, limit = 6)
-                    GeminiClient.askGroundedQuestion(apiKey, question, matchingPassages)
+                    GeminiClient.askAboutUploadedDocs(apiKey, question, activeDocs.toList())
                 } catch (e: Exception) {
                     "Error: ${e.message}"
                 }
@@ -158,8 +132,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun detectMimeType(uri: Uri, fileName: String): String {
+        val lower = fileName.lowercase()
+        return when {
+            lower.endsWith(".pdf") -> "application/pdf"
+            lower.endsWith(".csv") -> "text/csv"
+            lower.endsWith(".txt") || lower.endsWith(".md") -> "text/plain"
+            else -> contentResolver.getType(uri) ?: "text/plain"
+        }
+    }
+
     private fun getFileName(uri: Uri): String {
-        var name = "Unknown_Book"
+        var name = "Document"
         contentResolver.query(uri, null, null, null, null)?.use { cursor ->
             val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
             if (cursor.moveToFirst() && nameIndex >= 0) {
@@ -169,9 +153,36 @@ class MainActivity : AppCompatActivity() {
         return name
     }
 
+    private fun saveDocs(prefs: android.content.SharedPreferences) {
+        val arr = JSONArray()
+        for (doc in activeDocs) {
+            arr.put(JSONObject().apply {
+                put("name", doc.displayName)
+                put("uri", doc.fileUri)
+                put("mime", doc.mimeType)
+            })
+        }
+        prefs.edit().putString("saved_docs_json", arr.toString()).apply()
+    }
+
+    private fun loadSavedDocs(prefs: android.content.SharedPreferences) {
+        activeDocs.clear()
+        val raw = prefs.getString("saved_docs_json", "[]") ?: "[]"
+        val arr = JSONArray(raw)
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            activeDocs.add(
+                UploadedDoc(
+                    displayName = obj.getString("name"),
+                    fileUri = obj.getString("uri"),
+                    mimeType = obj.getString("mime")
+                )
+            )
+        }
+    }
+
     private fun updateStatus(message: String) {
-        val count = db?.getIndexedBookCount() ?: 0
-        tvStatus.text = "Indexed Books: $count | $message"
+        tvStatus.text = "Attached Files: ${activeDocs.size} | $message"
     }
 
     private fun appendChat(text: String) {
